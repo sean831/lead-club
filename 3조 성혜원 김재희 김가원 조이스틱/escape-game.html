@@ -169,6 +169,9 @@
 
         let gameStarted = false;
         let animationId;
+        let gameOver = false;
+        let lastDamageTime = 0;
+        let messageTimeout;
 
         const gameState = {
             stage: 1,
@@ -202,6 +205,8 @@
             }
 
             update(obstacles) {
+                if (gameState.paused || gameOver) return;
+
                 let dx = 0;
                 let dy = 0;
 
@@ -220,31 +225,12 @@
                 const newX = this.x + dx;
                 const newY = this.y + dy;
 
-                // 충돌 체크 - 장애물에 닿으면 목숨 감소
+                // 나무 장애물은 이동만 막고, 빨간 이동 장애물만 피해를 준다.
                 if (this.checkCollision(newX, newY, obstacles)) {
-                    gameState.lives--;
-                    updateUI();
-
-                    if (gameState.lives <= 0) {
-                        // 게임 오버
-                        showMessage('💀 GAME OVER 💀', 3000);
-                        gameState.paused = true;
-                        setTimeout(() => {
-                            // 시작 화면으로 돌아가기
-                            document.getElementById('gameContainer').classList.add('hidden');
-                            document.getElementById('ui').classList.add('hidden');
-                            document.getElementById('instructions').classList.add('hidden');
-                            document.getElementById('startScreen').classList.remove('hidden');
-
-                            // 게임 상태 초기화
-                            gameState.stage = 1;
-                            gameState.lives = 3;
-                            gameState.paused = false;
-                            gameStarted = false;
-                        }, 3000);
-                    } else {
-                        // 목숨이 남아있으면 플레이어 위치만 리셋
-                        showMessage(`💥 HIT! ${gameState.lives} LIVES LEFT!`, 1500);
+                    const hitMovingObstacle = obstacles.some(obs =>
+                        obs.moving && this.checkObstacleCollision(newX, newY, obs)
+                    );
+                    if (hitMovingObstacle && loseLife('HIT!')) {
                         this.x = 100;
                         this.y = this === player1 ? 100 : 150;
                     }
@@ -268,15 +254,14 @@
             }
 
             checkCollision(x, y, obstacles) {
-                for (let obs of obstacles) {
-                    if (x + this.size > obs.x &&
-                        x - this.size < obs.x + obs.size &&
-                        y + this.size > obs.y &&
-                        y - this.size < obs.y + obs.size) {
-                        return true;
-                    }
-                }
-                return false;
+                return obstacles.some(obs => this.checkObstacleCollision(x, y, obs));
+            }
+
+            checkObstacleCollision(x, y, obs) {
+                return x + this.size > obs.x &&
+                    x - this.size < obs.x + obs.size &&
+                    y + this.size > obs.y &&
+                    y - this.size < obs.y + obs.size;
             }
 
             draw() {
@@ -661,6 +646,9 @@
 
         let player1, player2, obstacles = [], coins = [], door, bombs = [];
         let bombSpawnTimer = 0;
+        const bombLanePositions = Array.from({ length: 8 }, (_, index) =>
+            canvas.width * (index + 0.5) / 8
+        );
 
         // 스테이지 초기화
         function initStage(stageNum) {
@@ -695,12 +683,12 @@
                 movingObstacleSpeed = 1.0;
             } else if (stageNum === 2) {
                 obstacleCount = 8;
-                movingObstacleCount = 4;
+                movingObstacleCount = 2;
                 coinCount = 7;
                 movingObstacleSpeed = 1.5;
             } else {
                 obstacleCount = 11;
-                movingObstacleCount = 6;
+                movingObstacleCount = 2;
                 coinCount = 10;
                 movingObstacleSpeed = 2.0;
             }
@@ -772,11 +760,56 @@
         // 메시지 표시
         function showMessage(text, duration = 3000) {
             const messageEl = document.getElementById('message');
+            clearTimeout(messageTimeout);
             messageEl.textContent = text;
             messageEl.style.display = 'block';
-            setTimeout(() => {
+            messageTimeout = setTimeout(() => {
                 messageEl.style.display = 'none';
             }, duration);
+        }
+
+        function returnToStartScreen() {
+            cancelAnimationFrame(animationId);
+            document.getElementById('gameContainer').classList.add('hidden');
+            document.getElementById('ui').classList.add('hidden');
+            document.getElementById('instructions').classList.add('hidden');
+            document.getElementById('startScreen').classList.remove('hidden');
+            clearTimeout(messageTimeout);
+            document.getElementById('message').style.display = 'none';
+
+            gameState.stage = 1;
+            gameState.lives = gameState.maxLives;
+            gameState.coinsCollected = 0;
+            gameState.totalCoins = 0;
+            gameState.doorOpen = false;
+            gameState.paused = false;
+            gameOver = false;
+            gameStarted = false;
+            bombs = [];
+            obstacles = [];
+            coins = [];
+            updateUI();
+        }
+
+        function loseLife(message) {
+            const now = Date.now();
+            if (gameOver || gameState.paused || now - lastDamageTime < 1000) return false;
+
+            lastDamageTime = now;
+            gameState.lives = Math.max(0, gameState.lives - 1);
+            updateUI();
+
+            if (gameState.lives === 0) {
+                gameOver = true;
+                gameState.paused = true;
+                cancelAnimationFrame(animationId);
+                showMessage('💀 GAME OVER 💀', 3000);
+                setTimeout(returnToStartScreen, 3000);
+            } else {
+                showMessage(`💥 ${message} ${gameState.lives} LIVES LEFT!`, 1500);
+            }
+
+            return true;
         }
 
         // 배경 그리기
@@ -863,6 +896,7 @@
 
         // 게임 루프
         function gameLoop() {
+            if (!gameStarted) return;
             animationId = requestAnimationFrame(gameLoop);
 
             if (gameState.paused) return;
@@ -878,12 +912,29 @@
 
             // 폭탄 스폰
             bombSpawnTimer++;
-            const bombSpawnRate = Math.max(40, 180 - gameState.stage * 40); // 스테이지마다 더 빨리
-            if (bombSpawnTimer > bombSpawnRate) {
+            let bombSpawnRate = 0;
+            if (gameState.stage === 2) {
+                bombSpawnRate = 150;
+            } else if (gameState.stage === 3) {
+                bombSpawnRate = 190;
+            }
+
+            if (gameState.stage > 1 && bombSpawnTimer > bombSpawnRate) {
                 bombSpawnTimer = 0;
-                const x = Math.random() * (canvas.width - 100) + 50;
                 const speed = 2 + gameState.stage * 0.5; // 스테이지마다 속도 증가
-                bombs.push(new Bomb(x, speed));
+                const maxBombLanes = gameState.stage === 2 ? 2 : 3;
+                const activeBombs = bombs.filter(bomb => !bomb.exploded);
+                const bombCount = Math.max(0, maxBombLanes - activeBombs.length);
+                const occupiedLanes = activeBombs.map(bomb => bomb.x);
+                const availableLanes = bombLanePositions.filter(
+                    lane => !occupiedLanes.includes(lane)
+                );
+
+                for (let i = 0; i < bombCount && availableLanes.length > 0; i++) {
+                    const laneIndex = Math.floor(Math.random() * availableLanes.length);
+                    const [x] = availableLanes.splice(laneIndex, 1);
+                    bombs.push(new Bomb(x, speed));
+                }
             }
 
             // 폭탄 업데이트 및 그리기
@@ -894,29 +945,7 @@
 
                 // 플레이어 충돌 체크
                 if (bomb.checkHit(player1, player2)) {
-                    gameState.lives--;
-                    updateUI();
-
-                    if (gameState.lives <= 0) {
-                        // 게임 오버
-                        showMessage('💀 GAME OVER 💀', 3000);
-                        gameState.paused = true;
-                        setTimeout(() => {
-                            // 시작 화면으로 돌아가기
-                            document.getElementById('gameContainer').classList.add('hidden');
-                            document.getElementById('ui').classList.add('hidden');
-                            document.getElementById('instructions').classList.add('hidden');
-                            document.getElementById('startScreen').classList.remove('hidden');
-
-                            // 게임 상태 초기화
-                            gameState.stage = 1;
-                            gameState.lives = 3;
-                            gameState.paused = false;
-                            gameStarted = false;
-                        }, 3000);
-                    } else {
-                        // 목숨이 남아있으면 계속 진행
-                        showMessage(`💥 BOMB HIT! ${gameState.lives} LIVES LEFT!`, 1500);
+                    if (loseLife('BOMB HIT!')) {
                         // 플레이어 위치 리셋
                         player1.x = 100;
                         player1.y = 100;
@@ -934,6 +963,8 @@
                     bombs.splice(i, 1);
                 }
             }
+
+            if (gameState.paused) return;
 
             // 문
             door.draw();
@@ -975,10 +1006,7 @@
                 } else {
                     showMessage('🎉 GAME CLEAR! CONGRATULATIONS! 🎉', 5000);
                     gameState.paused = true;
-                    setTimeout(() => {
-                        initStage(1);
-                        gameState.paused = false;
-                    }, 5000);
+                    setTimeout(returnToStartScreen, 5000);
                 }
             }
         }
@@ -992,7 +1020,10 @@
 
             if (!gameStarted) {
                 gameStarted = true;
+                gameOver = false;
+                lastDamageTime = 0;
                 gameState.lives = 3; // 게임 시작 시 목숨 초기화
+                Object.keys(controls).forEach(key => controls[key] = false);
                 initStage(1);
                 gameLoop();
             }
@@ -1004,11 +1035,12 @@
                 controls[e.key] = true;
                 e.preventDefault();
             }
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && gameStarted && !gameOver) {
                 gameState.paused = !gameState.paused;
                 if (gameState.paused) {
                     showMessage('PAUSED', 999999);
                 } else {
+                    clearTimeout(messageTimeout);
                     document.getElementById('message').style.display = 'none';
                 }
             }
